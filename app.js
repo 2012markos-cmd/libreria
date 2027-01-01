@@ -76,6 +76,7 @@ let rq; const soon = () => { cancelAnimationFrame(rq); rq = requestAnimationFram
 
 /* ---------- riconoscimento e ricerca ---------- */
 const queue = [], active = new Set(), failed = new Set(); let halted = '', up = null, doneN = 0, totN = 0;
+const extra = new Set(), noToc = () => [...books].filter(([, b]) => b.status === 'done' && b.title && !b.toc?.length && !b.mine?.toc && !b.tried).map(x => x[0]);
 const pending = () => [...books].filter(([, b]) => b.status === 'new' || b.status === 'id').map(x => x[0]);
 function enqueue(ids) { if (!queue.length && !active.size) doneN = totN = 0; halted = ''; for (const id of ids) { failed.delete(id); if (!queue.includes(id) && !active.has(id)) { queue.push(id); totN++; } } pump(); jobBar(); }
 const STOP = ['offline', 'busy', 'quota_exceeded'];
@@ -98,19 +99,16 @@ $('jobB').onclick = () => { if (queue.length + active.size) { queue.length = 0; 
 async function work(id) {
   let b = books.get(id) || (await col().doc(id).get()).data(); if (!b) return;
   if (b.status === 'new') { b = await identify(id, b); if (!b) return; }
-  if (b.status === 'id') await research(id, b);
+  if (b.status === 'id' || extra.delete(id)) await research(id, b);
 }
 async function identify(id, b) {
   const c = await Crop.load(await photo(b), SRC_MAX); let quad; try { quad = JSON.parse(b.quad); } catch {} if (!Crop.valid(quad)) quad = Crop.find(c);
-  const flat = Crop.warp(c, quad, 900); let r, turned = null;
-  if (flat.width > flat.height * 1.1 && !b.mine?.crop) { // copertina sdraiata: prova i due versi e tiene quello in cui si legge il titolo
-    for (const k of [1, 3]) { const q = [0, 1, 2, 3].map(i => quad[(i + k) % 4]), t = await Local.identify(Crop.warp(c, q, 900), c); if (!r || (t.best && !r.best) || (!t.best === !r.best && t.cands.length > r.cands.length)) { r = t; turned = q; } if (t.best) break; }
-    if (!r.best && !r.cands.length) { const t = await Local.identify(flat, c); if (t.best || t.cands.length) { r = t; turned = null; } }
-  } else r = await Local.identify(flat, c);
-  const cur = books.get(id) || b, x = r.best;
+  let turned = null;
+  if (!b.mine?.crop) { const o = await Local.orient(c, quad); if (o.k) quad = turned = o.quad; }
+  const named = !!b.title, r = named ? { best: null, cands: [], text: '' } : await Local.identify(Crop.warp(c, quad, 900), c), cur = books.get(id) || b, x = r.best;
   const patch = x && !cur.mine?.title ? chosen(x) : { cands: r.cands.map(slim) };
   if (!patch.title && !cur.title) { patch.status = 'unknown'; patch.read = r.text; } else { patch.status = 'id'; patch.dup = isDup(id, patch.title || cur.title, patch.author ?? cur.author); }
-  if (turned && (x || r.cands.length)) { const cv = await Crop.pack(Crop.warp(c, turned, COVER_W), COVER_Q); patch.cover = await put(cv); patch.light = cv.size; patch.quad = JSON.stringify(turned); }
+  if (turned) { const cv = await Crop.pack(Crop.warp(c, turned, COVER_W), COVER_Q); patch.cover = await put(cv); patch.light = cv.size; patch.quad = JSON.stringify(turned); }
   await save(id, patch); if (patch.cover) drop(cur.cover); return { ...cur, ...patch };
 }
 const slim = x => ({ title: str(x.title, 300), subtitle: str(x.subtitle, 300), author: str(x.author, 300), publisher: str(x.publisher, 120), year: str(x.year, 10), isbn: str(x.isbn, 20) });
@@ -118,7 +116,7 @@ const chosen = x => ({ ...slim(x), cands: [], read: '' });
 const nkey = (x, a) => norm(x).replace(/[^a-z0-9]/g, '') + '|' + norm(a).split(/[\s,]+/).filter(Boolean).pop();
 const isDup = (id, t, a) => [...books].some(([i, o]) => i !== id && o.title && nkey(o.title, o.author) === nkey(t, a));
 async function research(id, b) {
-  const r = await Local.research(b), cur = books.get(id) || b, m = cur.mine || {}, patch = { found: r.found };
+  const r = await Local.research(b), cur = books.get(id) || b, m = cur.mine || {}, patch = { found: b.status === 'done' ? cur.found !== false : r.found, tried: now() };
   if (!cur.title) patch.title = str(r.title, 300); patch.status = cur.title || patch.title ? 'done' : 'unknown';
   if (!m.desc && (r.desc || !cur.desc)) patch.desc = str(r.desc, 2000);
   if (!m.toc && (r.toc.length || !cur.toc?.length)) patch.toc = arr(r.toc, 120, 220);
@@ -132,6 +130,12 @@ const pickBook = (id, x) => act(async () => { await save(id, { ...chosen(x), sta
 
 /* ---------- aggiunta ---------- */
 const mb = n => n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toLocaleString('it', { maximumFractionDigits: 1 }) + ' MB';
+// "Titolo - Autore.jpg"; i nomi dati dalla fotocamera (IMG_1234, 20261231_134719...) non sono titoli
+function fromName(name) {
+  let n = name.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/_/g, ' ').replace(/\s*\(\d+\)$/, '').replace(/\s+/g, ' ').trim();
+  if (/^(img|dsc|dscn|pxl|mvimg|image|immagine|foto|photo|picture|whatsapp|screenshot|schermata|scan|camera|p)?[\s\-.]*(image|img)?[\s\-.]*[\d\s\-.:]*(at|alle|wa)?[\s\-.]*[\d\s\-.:]*$/i.test(n) || (n.match(/\p{L}/gu) || []).length < 3) return null;
+  const p = n.split(/\s+[-–—]\s+/).map(x => x.trim()).filter(Boolean); return p.length > 1 ? { title: p.slice(0, -1).join(' - '), author: p[p.length - 1] } : { title: n, author: '' };
+}
 async function addFiles(files) {
   files = [...files].filter(f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif|bmp|gif)$/i.test(f.name));
   $('dAdd').close(); if (!files.length) return toast('Qui non ci sono foto.');
@@ -143,7 +147,8 @@ async function addFiles(files) {
     try {
       const c = await Crop.load(f, SRC_MAX), quad = Crop.find(c), src = await Crop.pack(c, SRC_Q), cov = await Crop.pack(Crop.warp(c, quad, COVER_W), COVER_Q);
       const s = await put(src); const k = await put(cov), ref = col().doc();
-      await again(() => ref.set({ title: '', author: '', status: 'new', review: true, cover: k, src: s, quad: JSON.stringify(quad), file: fp(f), orig: f.size, light: cov.size, added: now() })); wasB += f.size; isB += cov.size;
+      nm = $('useName').checked ? fromName(f.name) : null;
+      await again(() => ref.set({ title: nm?.title || '', author: nm?.author || '', ...(nm ? { mine: { title: true, ...(nm.author ? { author: true } : {}) } } : {}), status: 'new', review: true, cover: k, src: s, quad: JSON.stringify(quad), file: fp(f), orig: f.size, light: cov.size, added: now() })); wasB += f.size; isB += cov.size;
       { if (!queue.length && !active.size && !halted) doneN = totN = 0; if (!halted) { queue.push(ref.id); totN++; pump(); } }
     } catch (e) { console.warn(f.name, e); if (STOP.includes(e?.code)) { stop = why(e); break; } bad.push(f.name); }
     up.n++; jobBar();
@@ -234,11 +239,12 @@ function drawCats() {
     try { for (const id of ids) await save(id, { category: v, mine: { category: true } }); toast(v ? `Categoria aggiornata in ${ids.length} ${ids.length === 1 ? 'libro' : 'libri'}.` : 'Categoria tolta.'); setTimeout(drawCats, 300); } catch (x) { toast(why(x)); if (s) s.disabled = false; }
   } }, f, h('span', {}, String(n)), h('button', { type: 'submit' }, 'Salva')); }));
 }
-$('menuB').onclick = async () => { drawCats(); $('space').textContent = ''; $('okAll').hidden = ![...books.values()].some(b => b.review && b.status === 'done'); $('dMenu').showModal(); $('gk').value = Local.key(); ghView(); lightView(); try { const u = await navigator.storage.estimate(); $('space').textContent = `Spazio usato su questo dispositivo: ${(u.usage / 1048576).toLocaleString('it', { maximumFractionDigits: 1 })} MB.`; } catch {} };
+$('menuB').onclick = async () => { drawCats(); $('space').textContent = ''; $('okAll').hidden = ![...books.values()].some(b => b.review && b.status === 'done'); $('dMenu').showModal(); { const n = noToc().length; $('tocAll').hidden = !n; $('tocAll').textContent = n === 1 ? 'Cerca l’indice mancante' : `Cerca gli indici mancanti (${n})`; } $('gk').value = Local.key(); ghView(); lightView(); try { const u = await navigator.storage.estimate(); $('space').textContent = `Spazio usato su questo dispositivo: ${(u.usage / 1048576).toLocaleString('it', { maximumFractionDigits: 1 })} MB.`; } catch {} };
+$('tocAll').onclick = () => { const l = noToc(); l.forEach(i => extra.add(i)); enqueue(l); $('dMenu').close(); toast('Cerco gli indici nei cataloghi. Tieni aperta l’app: servono alcuni secondi per libro.'); };
 $('okAll').onclick = act(async () => { let n = 0; for (const [id, b] of [...books]) if (b.review && b.status === 'done') { await confirm1(id); n++; } $('okAll').hidden = true; toast(`${n} ${n === 1 ? 'libro confermato' : 'libri confermati'}.`); });
 $('csv').onclick = act(async () => { const q = s => { s = String(s ?? ''); if (/^[=+\-@\t]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; }, rows = [...books.values()].sort((a, b) => coll.compare(title(a), title(b))).map(b => [b.title, b.author, catOf(b), b.publisher, b.year, b.isbn, (b.tags || []).join(', '), b.desc, (b.toc || []).join(' | '), b.notes].map(q).join(';')); Local.saveFile('La mia libreria.csv', new Blob(['\ufeff' + ['Titolo;Autore;Categoria;Editore;Anno;ISBN;Argomenti;Tema;Indice;Note', ...rows].join('\r\n')], { type: 'text/csv' })); });
 $('bkOut').onclick = act(async () => { Local.saveFile('Libreria ' + new Date().toLocaleDateString('sv') + '.json', await Local.backup()); mem.set('lib-bk', now()); toast('Copia salvata nei Download.'); });
-$('bkIn').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const r = await Local.restore(f); drawCats(); toast(r.add + r.upd ? `${r.add} libri aggiunti, ${r.upd} aggiornati.` : 'Era già tutto aggiornato.'); } catch (x) { toast(why(x)); } };
+$('bkIn').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; try { const r = await Local.restore(f); $('dMenu').close(); toast(r.add + r.upd ? `${r.add} libri aggiunti, ${r.upd} aggiornati.` : 'Era già tutto aggiornato.'); } catch (x) { toast(why(x)); } };
 const lightView = () => { const l = [...books.values()].filter(b => b.orig && b.light), a = l.reduce((s, b) => s + b.orig, 0), z = l.reduce((s, b) => s + b.light, 0), w = [...books.values()].filter(b => b.src).length; $('light').textContent = l.length ? `Le tue foto pesavano ${mb(a)}, le copertine nell'app ${mb(z)}.` : ''; $('safe').textContent = !l.length ? '' : (Folder.on() || GitSync.on() ? 'Le foto originali non servono più: puoi cancellarle.' : 'L’app non usa più le foto originali. Prima di cancellarle, però, attiva la cartella sul PC o GitHub, oppure salva una copia.') + (w ? ` Conviene prima controllare il ritaglio ${w === 1 ? 'del libro ancora da confermare' : `dei ${w} libri ancora da confermare`}.` : ''); };
 const dirShow = (s, name, r) => { lightView(); const on = s !== 'off'; $('dirOn').hidden = !on; $('dirPick').hidden = on; $('dirAsk').hidden = s !== 'ask'; $('dirS').textContent = { ok: `Cartella “${name}” aggiornata: ${r?.tot === 1 ? '1 copertina' : (r?.tot ?? 0) + ' copertine'}.`, ask: `Il browser chiede di nuovo il permesso per la cartella “${name}”. Premi “Aggiorna ora”.`, err: `Non riesco a scrivere nella cartella “${name}”. Forse è stata spostata: sceglila di nuovo.`, wait: 'Controllo la cartella…' }[s] || ''; };
 $('dirBox').hidden = !Folder.can;
@@ -257,6 +263,7 @@ document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.close
 document.querySelectorAll('dialog').forEach(d => d.addEventListener('click', e => { if (e.target === d && d.id === 'dMenu') d.close(); }));
 if (matchMedia('(pointer:coarse)').matches) $('pDir').hidden = true; else $('pCam').hidden = true;
 $('sort').value = mem.get('lib-sort') || 'cat'; $('view').value = mem.get('lib-view') || 'grid';
+$('useName').checked = mem.get('lib-name') !== '0'; $('useName').onchange = () => mem.set('lib-name', $('useName').checked ? '1' : '0');
 for (const k of ['sort', 'view']) $(k).onchange = () => { mem.set('lib-' + k, $(k).value); render(); };
 let qt; $('q').oninput = () => { clearTimeout(qt); qt = setTimeout(render, 120); };
 const SP = ['#c4122f', '#fff', '#1d5fa8', '#17140a', '#2f8f6b', '#fff', '#e8622c', '#17140a', '#7a4fa0', '#c4122f', '#fff', '#1d5fa8', '#e8622c', '#17140a', '#2f8f6b', '#fff'];

@@ -70,6 +70,15 @@ const Local = (() => {
     }
     return { isbn: findIsbn(text), words: [...seen].map(([t, o]) => ({ t, h: o.h })).sort((a, b) => b.h - a.h), lines: all.sort((a, b) => b.h - a.h) };
   }
+  // Da che parte e' girata la copertina: vince il verso in cui si leggono piu' parole vere
+  async function orient(c, quad) {
+    const turn = k => [0, 1, 2, 3].map(i => quad[(i + k) % 4]), flat = Crop.warp(c, quad, 300), wide = flat.width > flat.height * 1.1; let best = 0, top = 0;
+    for (const k of wide ? [1, 3, 0, 2] : [0, 2]) {
+      const im = Crop.warp(c, turn(k), 760); let s = 0; for (const inv of [false, true]) { const r = await ocr(gray(im, inv), 11); s += r.lines.flatMap(l => l.words).filter(w => w.c > 65 && /^[^\p{L}]{0,2}\p{L}{3,}[^\p{L}]{0,2}$/u.test(w.t) && /[aeiouàèéìòù]/i.test(w.t)).reduce((a, w) => a + w.t.length * (w.c - 50) / 40, 0); if (s > 45) break; }
+      if (s > top * 1.15 + 1) { top = s; best = k; } if (top > 90) break;
+    }
+    return { k: best, quad: turn(best), sure: top > 8 };
+  }
   async function readToc(blob) {
     const r = await ocr(gray(await Crop.load(blob, 2000)), 4);
     return r.lines.filter(l => l.conf > 35 || l.words.some(w => w.c > 60 && /[A-Za-zÀ-ÿ]{4}/.test(w.t))).map(l => l.text.replace(/[\s.·•_…,-]*(?:\s|[.·…_]{2,})(?:p(?:ag)?\.?\s*)?[\dIl|]{1,4}$/, '').replace(/^[|•·.\s]+/, '').replace(/\s*[.·…_]{3,}.*$/, '').trim()).filter(t => /[A-Za-zÀ-ÿ]{2}/.test(t) && !/^(indice|sommario|indice generale)$/i.test(t)).slice(0, 150);
@@ -130,5 +139,5 @@ const Local = (() => {
   }
   async function testKey(k) { try { const r = await fetch('https://www.googleapis.com/books/v1/volumes?' + P({ q: 'pinocchio', maxResults: 1, key: k })); if (r.ok) gOff = 0; return r.ok; } catch { return null; } }
   const kv = { get: k => tx('blobs', 'readonly', s => s.get(k)), put: (k, v) => tx('blobs', 'readwrite', s => s.put(v, k)), del: k => tx('blobs', 'readwrite', s => s.delete(k)) };
-  return { kv, all: () => new Map(mem), accept, toBlob, b64, refresh: () => { fire(); bc?.postMessage(1); pulled(); }, onPull: f => pulled = f, onChange: f => changed = f, db, assets, urls, backup, restore, saveFile, identify, research, search, readToc, readIsbn, isbnOk, testKey, key, norm, _score: score, _classify: classify };
+  return { kv, all: () => new Map(mem), accept, toBlob, b64, refresh: () => { fire(); bc?.postMessage(1); pulled(); }, onPull: f => pulled = f, onChange: f => changed = f, db, assets, urls, backup, restore, saveFile, orient, identify, research, search, readToc, readIsbn, isbnOk, testKey, key, norm, _score: score, _classify: classify };
 })();

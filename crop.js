@@ -71,11 +71,33 @@ const Crop = (() => {
     const out = [0, 1, 2, 3].map(i => X(lines[(i + 3) % 4], lines[i]));
     return out.every(Boolean) && valid(out) ? { quad: out, score: total / 4 } : { quad, score: 0 };
   }
+  // Cerca i quattro bordi del libro come linee nette, scegliendo la combinazione con proporzioni da libro.
+  const K = { edge: .8, border: 51, aspect: 33, size: 41, tilt: 22.5 }; // pesi tarati su 200 foto vere
+  function lines(src) {
+    const c = shrink(src, 210), W = c.width, H = c.height, d = c.getContext('2d').getImageData(0, 0, W, H).data, gx = new Float32Array(W * H), gy = new Float32Array(W * H);
+    const df = (i, j) => Math.min(80, Math.abs(d[i] - d[j]) + Math.abs(d[i + 1] - d[j + 1]) + Math.abs(d[i + 2] - d[j + 2]));
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = y * W + x; if (x > 0 && x < W - 1) gx[i] = df((i - 1) * 4, (i + 1) * 4); if (y > 0 && y < H - 1) gy[i] = df((i - W) * 4, (i + W) * 4); }
+    const seg = (g, a, b) => { const n = Math.max(8, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / 2)); let z = 0, hit = 0; for (let k = 0; k <= n; k++) { const t = .03 + .94 * k / n, x = Math.min(W - 1, Math.max(0, Math.round(a[0] + (b[0] - a[0]) * t))), y = Math.min(H - 1, Math.max(0, Math.round(a[1] + (b[1] - a[1]) * t))), v = g[y * W + x]; z += v; if (v > 14) hit++; } return z / (n + 1) * (.35 + .65 * hit / (n + 1)); };
+    const L = W, S = H; // lati orizzontali: y a sinistra e a destra; verticali: x in alto e in basso
+    function pick(g, n, mk, lo, hi, tilt) { const all = []; for (let u = lo; u <= hi; u++) for (let v = Math.max(lo, u - tilt); v <= Math.min(hi, u + tilt); v++) all.push([seg(g, ...mk(u, v)), u, v]); all.sort((a, b) => b[0] - a[0]); const out = []; for (const a of all) { if (out.every(o => Math.abs(o[1] - a[1]) + Math.abs(o[2] - a[2]) > 7)) out.push(a); if (out.length >= n) break; } return out; }
+    const hz = (u, v) => [[W * .12, u + (v - u) * .12], [W * .88, u + (v - u) * .88]], vt = (u, v) => [[u + (v - u) * .25, H * .25], [u + (v - u) * .72, H * .72]];
+    const T = pick(gy, 7, hz, 0, Math.round(H * .55), Math.round(W * .2)), B = pick(gy, 7, hz, Math.round(H * .45), H - 1, Math.round(W * .2)), A = pick(gx, 6, vt, 0, Math.round(W * .48), Math.round(W * .22)), R = pick(gx, 6, vt, Math.round(W * .52), W - 1, Math.round(W * .22));
+    A.push([0, 0, 0, 1]); R.push([0, W - 1, W - 1, 1]); T.push([0, 0, 0, 1]); B.push([0, H - 1, H - 1, 1]);
+    const X = (h, v) => { const [, yl, yr] = h, [, xt, xb] = v, m = (yr - yl) / W, k = (xb - xt) / H, y = (yl + m * xt) / (1 - m * k); return [xt + k * y, y]; };
+    let best = null, bs = -1e9;
+    for (const t of T) for (const b of B) { if ((b[1] + b[2] - t[1] - t[2]) / 2 < H * .3) continue; for (const l of A) for (const r of R) {
+      if ((r[1] + r[2] - l[1] - l[2]) / 2 < W * .35) continue; const q = [X(t, l), X(t, r), X(b, r), X(b, l)], e = (g, a, z, s) => s[3] ? K.border : seg(g, a, z), w = (Math.hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]) + Math.hypot(q[2][0] - q[3][0], q[2][1] - q[3][1])) / 2, h = (Math.hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]) + Math.hypot(q[2][0] - q[1][0], q[2][1] - q[1][1])) / 2;
+      const ar = Math.max(w, h) / Math.min(w, h), cut = (l[3] || 0) + (r[3] || 0) + (t[3] || 0) + (b[3] || 0), off = ar < 1.28 ? 1.28 - ar : ar > 1.68 ? ar - 1.68 : 0, E = [e(gy, q[0], q[1], t), e(gy, q[3], q[2], b), e(gx, q[0], q[3], l), e(gx, q[1], q[2], r)];
+      const s = K.edge * (E[0] + E[1] + E[2] + E[3]) / 4 + .4 * Math.min(...E) - K.aspect * Math.min(1.2, off * 4) * (cut ? .6 : 1) + K.size * w * h / (W * H) - K.tilt * (Math.abs((t[2] - t[1]) - (b[2] - b[1])) / H + Math.abs((l[2] - l[1]) - (r[2] - r[1])) / W) * .5 - 1.5 * cut;
+      if (s > bs) { bs = s; best = q; } } }
+    if (!best) return null; const q = best.map(([x, y]) => [Math.min(1, Math.max(0, x / (W - 1))), Math.min(1, Math.max(0, y / (H - 1)))]); return valid(q) ? { quad: q, score: bs } : null;
+  }
+  function auto(src) { const l = lines(src), d = detect(src); if (!l) return d ? refine(src, d, .02).quad : null; const q = refine(src, l.quad, .02).quad.map((p, i) => p.map((v, k) => l.quad[i][k] <= .004 || l.quad[i][k] >= .996 ? l.quad[i][k] : Math.min(1, Math.max(0, v)))); return valid(q) ? q : l.quad; }
   const far = (a, b) => Math.max(...a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1])));
   // hint = angoli indicati dall'AI (possono anche dire che la foto e' girata)
   function find(src, hint) {
+    if (!valid(hint)) return auto(src) || [[0, 0], [1, 0], [1, 1], [0, 1]];
     const local = detect(src), L = local && refine(src, local, .02);
-    if (!valid(hint)) return L ? L.quad : [[0, 0], [1, 0], [1, 1], [0, 1]];
     const A = refine(src, hint);
     if (L) for (let r = 0; r < 4; r++) { const q = L.quad.map((_, i) => L.quad[(i + r) % 4]); if (far(q, hint) < .09 && L.score >= A.score - 1) return q; }
     return A.quad;
@@ -99,5 +121,5 @@ const Crop = (() => {
   }
   const enc = (c, type, q) => new Promise(r => c.toBlob(r, type, q));
   async function pack(c, q) { const b = await enc(c, 'image/webp', q); return b && b.type === 'image/webp' ? b : enc(c, 'image/jpeg', q); }
-  return { load, shrink, valid, detect, refine, find, warp, pack };
+  return { K, lines, auto, load, shrink, valid, detect, refine, find, warp, pack };
 })();

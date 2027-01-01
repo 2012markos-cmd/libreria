@@ -21,6 +21,7 @@ const Local = (() => {
     delete: async id => { await tx('blobs', 'readwrite', s => s.delete(id)); if (urls.has(id)) { const u = urls.get(id); urls.delete(id); setTimeout(() => URL.revokeObjectURL(u), 4000); } },
     get: id => tx('blobs', 'readonly', s => s.get(id)) };
   const saveFile = (name, blob) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); };
+  async function wipe() { await tx('books', 'readwrite', s => s.clear()); await tx('blobs', 'readwrite', s => s.clear()); mem.clear(); urls.forEach(u => URL.revokeObjectURL(u)); urls.clear(); fire(); bc?.postMessage(1); }
   /* copia di sicurezza: un solo file con libri e copertine */
   const b64 = b => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(b); });
   async function backup() {
@@ -29,14 +30,17 @@ const Local = (() => {
   }
   async function restore(file) { // unisce: per ogni libro vince la versione modificata piu' di recente
     let j; try { j = JSON.parse(await file.text()); } catch {} if (j?.app !== 'la-mia-libreria' || !Array.isArray(j.books)) throw { code: 'backup' };
-    let add = 0, upd = 0;
+    let add = 0, upd = 0, rep = 0; const same = new Map(); for (const [id, b] of mem) if (b.file && !b.del) same.set(b.file, [...(same.get(b.file) || []), id]);
     for (const x of j.books) {
       if (!x || typeof x.id !== 'string' || !x.id) continue; const { id, coverData, ...b } = x, old = mem.get(id); if (old && (old.mod || 0) >= (Number(b.mod) || 0)) continue; if (!old && b.del) continue;
+      // stessa foto gia' caricata ma non ancora confermata: il libro sistemato prende il suo posto; se l'hai confermata tu, resta la tua
+      const twins = !old && !b.del && b.file ? (same.get(b.file) || []).filter(t => t !== id) : []; if (twins.some(t => mem.get(t)?.review === false)) continue;
+      for (const t of twins) { const o = mem.get(t); if (!o || o.del) continue; const d = { del: true, mod: Math.max(Date.now(), (o.mod || 0) + 1) }; await tx('books', 'readwrite', s => s.put(d, t)); mem.set(t, d); for (const k of ['cover', 'src']) if (o[k]) await assets.delete(o[k]); rep++; }
       delete b.cover; delete b.src;
       const im = toBlob(coverData); if (im) b.cover = (await assets.upload(im)).id;
       await tx('books', 'readwrite', s => s.put(b, id)); mem.set(id, b); for (const k of ['cover', 'src']) if (old?.[k]) await assets.delete(old[k]); old ? upd++ : add++;
     }
-    fire(); bc?.postMessage(1); changed(); return { add, upd };
+    fire(); bc?.postMessage(1); changed(); return { add, upd, rep };
   }
 
   const toBlob = u => { const m = /^data:(image\/(?:webp|jpeg|png));base64,([A-Za-z0-9+/=]+)\s*$/.exec(u || ''); if (!m) return null; const s = atob(m[2]); return new Blob([Uint8Array.from(s, c => c.charCodeAt(0))], { type: m[1] }); };
@@ -139,5 +143,5 @@ const Local = (() => {
   }
   async function testKey(k) { try { const r = await fetch('https://www.googleapis.com/books/v1/volumes?' + P({ q: 'pinocchio', maxResults: 1, key: k })); if (r.ok) gOff = 0; return r.ok; } catch { return null; } }
   const kv = { get: k => tx('blobs', 'readonly', s => s.get(k)), put: (k, v) => tx('blobs', 'readwrite', s => s.put(v, k)), del: k => tx('blobs', 'readwrite', s => s.delete(k)) };
-  return { kv, all: () => new Map(mem), accept, toBlob, b64, refresh: () => { fire(); bc?.postMessage(1); pulled(); }, onPull: f => pulled = f, onChange: f => changed = f, db, assets, urls, backup, restore, saveFile, orient, identify, research, search, readToc, readIsbn, isbnOk, testKey, key, norm, _score: score, _classify: classify };
+  return { kv, wipe, all: () => new Map(mem), accept, toBlob, b64, refresh: () => { fire(); bc?.postMessage(1); pulled(); }, onPull: f => pulled = f, onChange: f => changed = f, db, assets, urls, backup, restore, saveFile, orient, identify, research, search, readToc, readIsbn, isbnOk, testKey, key, norm, _score: score, _classify: classify };
 })();

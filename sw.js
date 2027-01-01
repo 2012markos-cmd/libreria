@@ -1,5 +1,5 @@
 // Apre l'app anche senza rete e conserva il lettore di testo gia' scaricato.
-const V = 'libreria-3', F = ['./', 'index.html', 'app.js', 'crop.js', 'local.js', 'github.js', 'folder.js', 'manifest.webmanifest', 'icon-192.png'];
+const V = 'libreria-4', F = ['./', 'index.html', 'app.js', 'crop.js', 'local.js', 'github.js', 'folder.js', 'manifest.webmanifest', 'icon-192.png'];
 addEventListener('install', e => { skipWaiting(); e.waitUntil(caches.open(V).then(c => c.addAll(F))); });
 addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== V).map(x => caches.delete(x)))).then(() => clients.claim())));
 addEventListener('fetch', e => {

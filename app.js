@@ -102,10 +102,16 @@ async function work(id) {
 }
 async function identify(id, b) {
   const c = await Crop.load(await photo(b), SRC_MAX); let quad; try { quad = JSON.parse(b.quad); } catch {} if (!Crop.valid(quad)) quad = Crop.find(c);
-  const r = await Local.identify(Crop.warp(c, quad, 900), c), cur = books.get(id) || b, x = r.best;
+  const flat = Crop.warp(c, quad, 900); let r, turned = null;
+  if (flat.width > flat.height * 1.1 && !b.mine?.crop) { // copertina sdraiata: prova i due versi e tiene quello in cui si legge il titolo
+    for (const k of [1, 3]) { const q = [0, 1, 2, 3].map(i => quad[(i + k) % 4]), t = await Local.identify(Crop.warp(c, q, 900), c); if (!r || (t.best && !r.best) || (!t.best === !r.best && t.cands.length > r.cands.length)) { r = t; turned = q; } if (t.best) break; }
+    if (!r.best && !r.cands.length) { const t = await Local.identify(flat, c); if (t.best || t.cands.length) { r = t; turned = null; } }
+  } else r = await Local.identify(flat, c);
+  const cur = books.get(id) || b, x = r.best;
   const patch = x && !cur.mine?.title ? chosen(x) : { cands: r.cands.map(slim) };
   if (!patch.title && !cur.title) { patch.status = 'unknown'; patch.read = r.text; } else { patch.status = 'id'; patch.dup = isDup(id, patch.title || cur.title, patch.author ?? cur.author); }
-  await save(id, patch); return { ...cur, ...patch };
+  if (turned && (x || r.cands.length)) { const cv = await Crop.pack(Crop.warp(c, turned, COVER_W), COVER_Q); patch.cover = await put(cv); patch.light = cv.size; patch.quad = JSON.stringify(turned); }
+  await save(id, patch); if (patch.cover) drop(cur.cover); return { ...cur, ...patch };
 }
 const slim = x => ({ title: str(x.title, 300), subtitle: str(x.subtitle, 300), author: str(x.author, 300), publisher: str(x.publisher, 120), year: str(x.year, 10), isbn: str(x.isbn, 20) });
 const chosen = x => ({ ...slim(x), cands: [], read: '' });
@@ -143,7 +149,7 @@ async function addFiles(files) {
     up.n++; jobBar();
   }
   up = null; jobBar();
-  toast(stop || [bad.length && `Non riesco ad aprire: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? ` e altre ${bad.length - 3}` : ''}. Le foto HEIC vanno convertite in JPG.`, skip && `${skip} foto erano già nella libreria.`].filter(Boolean).join(' ') || `${fresh.length === 1 ? 'Foto salvata' : fresh.length + ' foto salvate'}: da ${mb(wasB)} a ${mb(isB)}.`);
+  toast(stop || [bad.length && `Non riesco ad aprire: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? ` e altre ${bad.length - 3}` : ''}. Prova a salvarle in JPG.`, skip && `${skip} foto erano già nella libreria.`].filter(Boolean).join(' ') || `${fresh.length === 1 ? 'Foto salvata' : fresh.length + ' foto salvate'}: da ${mb(wasB)} a ${mb(isB)}.`);
 }
 const ready = () => { if (loaded) { navigator.storage?.persist?.().catch(() => {}); return true; } toast('La libreria non è ancora aperta. Riprova tra poco.'); return false; };
 for (const i of ['fCam', 'fMany', 'fDir']) $(i).onchange = e => { const f = [...e.target.files]; e.target.value = ''; addFiles(f); };
@@ -164,11 +170,11 @@ function drawBook() {
     b.status === 'new' ? 'La copertina non è stata ancora letta.' : b.status === 'id' ? 'Indice, tema e categoria arrivano tra poco.' : b.status === 'unknown' ? 'Non sono sicuro di che libro sia: sceglilo qui sotto, cercalo o scrivi tu il titolo.' : b.dup ? 'C’è già un libro con lo stesso titolo e autore.' : b.found === false ? 'Non sono sicuro che le informazioni trovate siano di questo libro.' : 'Dai un’occhiata a ritaglio e dati. Confermando, la foto originale viene eliminata e resta la copertina leggera.'),
     h('div', { className: 'row' }, b.status === 'done' && h('button', { type: 'button', className: 'pri', onclick: act(() => confirm1(id)) }, 'Va bene così'), (b.status === 'unknown') && h('button', { type: 'button', className: 'pri', onclick: edit }, 'Scrivi il titolo'), ['new', 'id'].includes(b.status) && !busy && h('button', { type: 'button', className: 'pri', onclick: () => { enqueue([id]); drawBook(); } }, 'Completa ora')));
   const links = (b.sources || []).filter(u => /^https:\/\//.test(u)).map(u => { let n = u; try { n = new URL(u).hostname.replace(/^www\./, ''); } catch {} return h('a', { href: u, target: '_blank', rel: 'noopener' }, n); });
-  const re = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: e => e.target.files[0] && replacePhoto(id, e.target.files[0]) });
+  const re = h('input', { type: 'file', accept: 'image/*,.heic,.heif', hidden: true, onchange: e => e.target.files[0] && replacePhoto(id, e.target.files[0]) });
   const del = h('button', { type: 'button', className: 'red', onclick: () => { del.replaceWith(h('span', { className: 'row' }, 'Eliminare il libro?', h('button', { type: 'button', className: 'red', onclick: act(async () => { const q = queue.indexOf(id); if (q >= 0) queue.splice(q, 1); await again(() => col().doc(id).delete()); drop(b.cover); drop(b.src); D.close(); toast('Libro eliminato.'); }) }, 'Sì, elimina'), h('button', { type: 'button', onclick: drawBook }, 'No'))); } }, 'Elimina');
   const sq = h('input', { id: 'sq', value: b.read || [b.title, b.author].filter(Boolean).join(' '), 'aria-label': 'Titolo, autore o ISBN' }), res = h('div', { className: 'pick' }, (b.cands || []).map(x => cand(id, x)));
   const alt = b.status === 'unknown' || b.review && b.status === 'done' ? h('details', { open: b.status === 'unknown' }, h('summary', {}, b.status === 'unknown' ? 'Che libro è?' : 'Non è il libro giusto?'), h('div', { className: 'pick' }, res, h('form', { className: 'sq', onsubmit: async e => { e.preventDefault(); const q = sq.value.trim(); if (!q) return; res.textContent = 'Cerco…'; try { const l = await Local.search(q); res.replaceChildren(...l.length ? l.slice(0, 8).map(x => cand(id, x)) : ['Nessun risultato. Prova con meno parole, o con l’ISBN.']); } catch (x) { res.textContent = why(x); } } }, sq, h('button', { type: 'submit' }, 'Cerca')))) : null;
-  const tocIn = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: async e => { const fs = [...e.target.files]; if (!fs.length) return; try { let t = []; for (const [i, f] of fs.entries()) { toast(`Leggo la pagina ${i + 1} di ${fs.length}…`); t.push(...await Local.readToc(f)); } if (!t.length) return toast('Non riesco a leggere questa pagina. Fotografala dritta e con buona luce.'); if (openId !== id) return; if (!editing) edit(); $('e-toc').value = [...(b.toc || []), ...t].join('\n'); $('e-toc').scrollIntoView({ block: 'center' }); toast('Indice letto. Controllalo e premi Salva.'); } catch (x) { toast(why(x)); } } });
+  const tocIn = h('input', { type: 'file', accept: 'image/*,.heic,.heif', multiple: true, hidden: true, onchange: async e => { const fs = [...e.target.files]; if (!fs.length) return; try { let t = []; for (const [i, f] of fs.entries()) { toast(`Leggo la pagina ${i + 1} di ${fs.length}…`); t.push(...await Local.readToc(f)); } if (!t.length) return toast('Non riesco a leggere questa pagina. Fotografala dritta e con buona luce.'); if (openId !== id) return; if (!editing) edit(); $('e-toc').value = [...(b.toc || []), ...t].join('\n'); $('e-toc').scrollIntoView({ block: 'center' }); toast('Indice letto. Controllalo e premi Salva.'); } catch (x) { toast(why(x)); } } });
   const tocBtns = h('div', { className: 'row', style: 'margin-top:12px' }, h('button', { type: 'button', onclick: () => tocIn.click() }, 'Fotografa l’indice'), tocIn, b.title && h('a', { className: 'btn', target: '_blank', rel: 'noopener', href: 'https://www.google.com/search?q=' + encodeURIComponent(`"${b.title}" ${b.author || ''} indice sommario capitoli`) }, 'Cercalo su Google'));
   D.replaceChildren(head('Scheda'), h('div', { className: 'db' }, warn, alt,
     h('div', { className: 'top' }, b.cover ? h('img', { src: urlOf(b.cover), alt: 'Copertina di ' + title(b) }) : h('div', { className: 'no' }, title(b)),

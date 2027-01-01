@@ -6,9 +6,14 @@ const Crop = (() => {
     const k = Math.min(1, max / Math.max(src.width, src.height)), c = mk(src.width * k, src.height * k), g = c.getContext('2d', { willReadFrequently: true });
     g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height); return c;
   };
+  // HEIC/HEIF (iPhone e alcuni Android): il browser non li apre, serve un decodificatore, scaricato solo al primo uso
+  let heic;
+  const isHeic = async b => { const t = new TextDecoder('latin1').decode(await b.slice(0, 64).arrayBuffer()); return t.slice(4, 8) === 'ftyp' && /hei[cfmsx]|hev[cmsx]|mif1|msf1/.test(t.slice(8)) && !/avi[fs]/.test(t.slice(8)); };
+  const heicLib = () => heic ||= new Promise((ok, no) => { const s = document.createElement('script'); s.crossOrigin = 'anonymous'; s.src = 'https://cdn.jsdelivr.net/npm/heic-to@1.6.7/dist/iife/heic-to.js'; s.onload = () => ok(self.HeicTo); s.onerror = () => { heic = null; s.remove(); no({ code: 'offline' }); }; document.head.append(s); });
   async function load(blob, max) {
     let img;
-    try { img = await createImageBitmap(blob, { imageOrientation: 'from-image' }); }
+    if (await isHeic(blob)) try { img = await createImageBitmap(blob); } catch { const dec = await heicLib(); img = await dec({ blob, type: 'bitmap' }); }
+    else try { img = await createImageBitmap(blob, { imageOrientation: 'from-image' }); }
     catch { // alcuni formati passano solo da <img>
       const u = URL.createObjectURL(blob);
       try { img = new Image(); img.src = u; await img.decode(); } finally { setTimeout(() => URL.revokeObjectURL(u), 3000); }
